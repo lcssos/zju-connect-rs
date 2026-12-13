@@ -1,0 +1,47 @@
+{
+  "schema": "rust-anything-cases/1",
+  "cases": {
+    "auth-info-easyconnect": {
+      "digest": "6f2a8b133303856c94ec2eb257b20d6355ad88f0098cf0277b59aed0297fd6ac",
+      "wild": []
+    },
+    "bad-port-text": {
+      "digest": "b902fd9592990634b50e64067bb5f24a4733da3fbf7b023ea0264538ee7eca93",
+      "wild": []
+    },
+    "connection-refused": {
+      "digest": "335bcc567661ff533c0d800ef8599d4444355534fdddb1ca06405dfe3927314e",
+      "wild": [
+        "stderr"
+      ]
+    },
+    "easyconnect-missing-password": {
+      "digest": "da8f8f4da868e3168370add8490b5144cfd9d0ea752cd417ef880320e494139b",
+      "wild": []
+    },
+    "help": {
+      "digest": "4c5ffa9b99496349af74f7d8cf63a235e5c89eb428328df76702de2f5448bf9f",
+      "wild": []
+    },
+    "invalid-proxy-domain": {
+      "digest": "ce17ef30031afd707d511e160060710a8bd2de7281c9e26e00c1f2cf139c12e9",
+      "wild": []
+    },
+    "missing-config": {
+      "digest": "a613f6eddc9dfc44e5b23d2124e2d65667442408a2f8573baecebe3129c39bce",
+      "wild": []
+    },
+    "no-args": {
+      "digest": "abe2a12e4dfed42a1e897d58e7e48c91465b89d24e5cf7fb96f43e214763fbb0",
+      "wild": []
+    },
+    "unknown-flag": {
+      "digest": "c7a9252b211dd625d8d294542dc6fa7e8c6b26e14490d00eb91fba884816a2ef",
+      "wild": []
+    },
+    "version": {
+      "digest": "a8493bf1a7f469695e9b735d2ace575603228cdb535e6a2867874ae2b2b7e924",
+      "wild": []
+    }
+  }
+}

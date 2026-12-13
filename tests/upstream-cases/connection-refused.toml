@@ -1,0 +1,5 @@
+bin.name = "zju-connect"
+args = ["-server", "127.0.0.1", "-port", "1", "-username", "demo"]
+env.add.ZJU_CONNECT_PASSWORD = "x"
+status.code = 1
+fs.sandbox = true

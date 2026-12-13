@@ -1,0 +1,13 @@
+[package]
+name = "zju-connect-rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "zju-connect"
+path = "src/main.rs"
+
+[dependencies]
+zju-connect-core = { path = "../core" }
+libc = "0.2"

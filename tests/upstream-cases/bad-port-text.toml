@@ -1,0 +1,4 @@
+bin.name = "zju-connect"
+args = ["-server", "example.test", "-port", "abc", "-username", "u"]
+status.code = 1
+fs.sandbox = true

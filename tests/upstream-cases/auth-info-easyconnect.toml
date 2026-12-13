@@ -1,0 +1,4 @@
+bin.name = "zju-connect"
+args = ["-auth-info", "-protocol", "easyconnect"]
+status.code = 1
+fs.sandbox = true

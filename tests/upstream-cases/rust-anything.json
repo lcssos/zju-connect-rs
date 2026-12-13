@@ -1,0 +1,23 @@
+{
+  "schema": "rust-anything/app-cases@1",
+  "name": "zju-connect",
+  "run": [
+    "/tmp/zju-connect-orig"
+  ],
+  "normalize": [
+    "timestamps"
+  ],
+  "timeout_secs": 30,
+  "recorded": [
+    "help",
+    "version",
+    "no-args",
+    "unknown-flag",
+    "bad-port-text",
+    "missing-config",
+    "easyconnect-missing-password",
+    "auth-info-easyconnect",
+    "connection-refused",
+    "invalid-proxy-domain"
+  ]
+}

@@ -1,0 +1,4 @@
+bin.name = "zju-connect"
+args = ["-bogus-flag"]
+status.code = 1
+fs.sandbox = true

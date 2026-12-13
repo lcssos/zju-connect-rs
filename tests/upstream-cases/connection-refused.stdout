@@ -1,0 +1,10 @@
+2026/12/13 [..] Start ZJU Connect dev
+2026/12/13 [..] Exec func on initial: clean resolver file
+2026/12/13 [..] Exec func on initial  clean resolver file success
+2026/12/13 [..] Exec func on initial: check tun mode cap
+2026/12/13 [..] Exec func on initial  check tun mode cap success
+2026/12/13 [..] Exec func on initial: set dns server
+2026/12/13 [..] Exec func on initial  set dns server success
+2026/12/13 [..] VPN protocol: easyconnect
+2026/12/13 [..] Request: https://127.0.0.1:1/por/login_auth.csp?apiversion=1
+2026/12/13 [..] VPN client setup error: Get "https://127.0.0.1:1/por/login_auth.csp?apiversion=1": dial tcp 127.0.0.1:1: connect: connection refused

@@ -1,0 +1,5 @@
+bin.name = "zju-connect"
+args = ["-config", "/nonexistent-config.toml"]
+env.add.ZJU_CONNECT_CONFIG = ""
+status.code = 1
+fs.sandbox = true

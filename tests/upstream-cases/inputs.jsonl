@@ -1,0 +1,10 @@
+{"name":"help","args":["-h"]}
+{"name":"version","args":["-version"]}
+{"name":"no-args","args":[]}
+{"name":"unknown-flag","args":["-bogus-flag"]}
+{"name":"bad-port-text","args":["-server","example.test","-port","abc","-username","u"]}
+{"name":"missing-config","args":["-config","/nonexistent-config.toml"],"env":{"ZJU_CONNECT_CONFIG":""}}
+{"name":"easyconnect-missing-password","args":["-protocol","easyconnect","-server","127.0.0.1","-port","1","-username","demo"]}
+{"name":"auth-info-easyconnect","args":["-auth-info","-protocol","easyconnect"]}
+{"name":"connection-refused","args":["-server","127.0.0.1","-port","1","-username","demo"],"env":{"ZJU_CONNECT_PASSWORD":"x"}}
+{"name":"invalid-proxy-domain","args":["-server","127.0.0.1","-port","1","-username","demo","-custom-proxy-domain","not a domain"],"env":{"ZJU_CONNECT_PASSWORD":"x"}}

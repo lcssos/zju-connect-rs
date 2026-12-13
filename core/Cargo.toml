@@ -1,0 +1,15 @@
+[package]
+name = "zju-connect-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rsa = "0.9"
+sha1 = "0.10"
+md-5 = "0.10"
+hmac = "0.12"
+x509-parser = "0.17"
+rand = "0.8"
+openssl = { version = "0.10", features = ["vendored"] }
+libc = "0.2"

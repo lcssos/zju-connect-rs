@@ -1,0 +1,15 @@
+goroutine 1 [running]:
+runtime/debug.Stack()
+	/opt/local/lib/go-1.27/src/runtime/debug/stack.go:26 +0x5e
+runtime/debug.PrintStack()
+	/opt/local/lib/go-1.27/src/runtime/debug/stack.go:18 +0x13
+github.com/mythologyli/zju-connect/client/easyconnect.(*Client).loginAuthAndPsw([..], {0x0, 0x0})
+	[REPO]/client/easyconnect/request.go:74 +0x1fa
+github.com/mythologyli/zju-connect/client/easyconnect.(*Client).requestTwfID([..], {0x0?, [..]?})
+	[REPO]/client/easyconnect/request.go:38 +0x25
+github.com/mythologyli/zju-connect/client/easyconnect.(*Client).ensureSession(...)
+	[REPO]/client/easyconnect/client.go:289
+github.com/mythologyli/zju-connect/client/easyconnect.(*Client).Setup([..]
+	[REPO]/client/easyconnect/client.go:200 +0x55
+main.main()
+	[REPO]/main.go:119 +0x33d2

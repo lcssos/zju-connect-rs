@@ -1,0 +1,61 @@
+Usage of zju-connect:
+      --add-route                        Add route from rules for TUN interface
+      --auth-info                        Fetch aTrust authentication information, but do not login
+      --auth-type string                 aTrust authentication type
+      --auto-detect-interface            Automatically detect and bind the VPN underlay interface
+      --bind-interface string            Bind VPN underlay connections to this network interface
+      --cas-ticket string                aTrust CAS Ticket
+      --cert-file string                 Client certificate p12 file path for certificate login
+      --cert-password string             Client certificate password
+      --client-data-file string          aTrust Client Data File
+      --config string                    Config file (can also be set with ZJU_CONNECT_CONFIG)
+      --custom-dns string                Custom DNS lookup entries
+      --custom-proxy-domain string       Domains which force use of the RVPN proxy
+      --debug-dump                       Enable traffic debug dump
+      --debug-pcap-file string           Save reconstructed VPN traffic to a PCAP file
+      --debug-tls-log-file string        Save TLS session secrets in NSS key log format
+      --device-id string                 aTrust Device ID
+      --dial-direct-proxy string         Dial with proxy when a connection doesn't match RVPN rules
+      --disable-keep-alive               Disable keep alive
+      --disable-multi-line               Disable multi line auto select
+      --disable-remote-dns               Use local DNS instead of remote DNS
+      --disable-server-config            Don't parse server config
+      --disable-zju-config               Don't use ZJU config (for easyconnect protocol only)
+      --dns-hijack                       Hijack DNS queries to ZJU Connect
+      --dns-server-bind string           The address DNS server listens on
+      --dns-ttl uint                     DNS record time to live in seconds (default 3600)
+      --fake-ip                          Enable Fake IP for DNS hijack
+      --graph-code-file string           Graph Check Code File
+      --http-bind string                 The address HTTP server listens on (default ":1081")
+      --keep-alive-url string            Keep alive URL
+      --local-dns-server string          DNS server used to resolve the VPN server hostname
+      --login-domain string              aTrust login domain (default "Radius")
+      --oauth2-code string               aTrust OAuth2 code
+      --password string                  Your password
+      --phone string                     Phone number with country code for aTrust SMS login
+      --port int                         EasyConnect/aTrust port address (default 443)
+      --protocol string                  Protocol (easyconnect, atrust) (default "easyconnect")
+      --proxy-all                        Proxy all traffic (only for debug usage)
+      --remote-dns-server string         Remote DNS server address (default "auto")
+      --resource-file string             aTrust Resource File
+      --secondary-dns-server string      Secondary DNS server address (default "auto")
+      --server string                    EasyConnect/aTrust server address
+      --session-refresh-interval int     aTrust session refresh interval in seconds (0 disables) (default 1800)
+      --shadowsocks-url string           The address Shadowsocks server listens on
+      --sid string                       aTrust SID
+      --sign-key string                  aTrust Sign Key
+      --skip-domain-resource             Don't use server domain resource to decide whether to use RVPN
+      --socks-bind string                The address SOCKS5 server listens on (default ":1080")
+      --socks-passwd string              SOCKS5 password
+      --socks-user string                SOCKS5 username
+      --tcp-port-forwarding string       TCP port forwarding
+      --tcp-tunnel-mode                  Use TCP tunnel only and disable L3 tunnel
+      --totp-secret string               TOTP secret
+      --trust-device                     Trust the current device for aTrust, but do not connect
+      --tun-mode                         Enable TUN mode (experimental)
+      --twf-id string                    Login using captured twfID
+      --udp-port-forwarding string       UDP port forwarding
+      --untrust-device                   Untrust the current device for aTrust, but do not connect
+      --update-best-nodes-interval int   Interval to update best nodes in seconds (default 300)
+      --username string                  Your username
+      --version                          Show version

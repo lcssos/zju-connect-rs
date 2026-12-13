@@ -1,0 +1,4 @@
+bin.name = "zju-connect"
+args = []
+status.code = 1
+fs.sandbox = true
