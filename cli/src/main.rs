@@ -740,6 +740,8 @@ fn serve_socks5(bind: &str, server: &str, twfid: &str, direct: bool) {
 
 fn socks_handle(client: TcpStream, server: &str, twfid: &str, direct: bool) -> Result<(), String> {
     use std::io::{Read, Write};
+    // Go's net package enables TCP_NODELAY on every TCPConn; std does not.
+    client.set_nodelay(true).ok();
     let mut read = client.try_clone().map_err(|e| e.to_string())?;
     let mut head = [0u8; 2];
     read.read_exact(&mut head).map_err(|e| e.to_string())?;
@@ -833,6 +835,7 @@ fn serve_http_proxy(bind: &str, server: &str, twfid: &str, direct: bool) {
 
 fn http_handle(client: TcpStream, server: &str, twfid: &str, direct: bool) -> Result<(), String> {
     use std::io::{Read, Write};
+    client.set_nodelay(true).ok();
     let mut read = client.try_clone().map_err(|e| e.to_string())?;
     let mut header = Vec::new();
     let mut b = [0u8; 1];
