@@ -440,16 +440,20 @@ fn run(o: &Opts) -> Result<(), String> {
     }
 
     // SOCKS5 and HTTP proxies work through the TCP tunnel, with or without TUN.
-    let session_info = Arc::new((session.server.clone(), session.twfid.clone()));
+    // In TUN mode the OS routes destination traffic into utun, so the proxies
+    // can dial directly (one RTT) instead of opening a TCPP tunnel per
+    // connection (TLS handshake + C01/C02/C03).
+    let direct = o.tun_mode;
+    let session_info = Arc::new((session.server.clone(), session.twfid.clone(), direct));
     if !o.socks_bind.is_empty() {
         let info = Arc::clone(&session_info);
         let bind = o.socks_bind.clone();
-        std::thread::spawn(move || serve_socks5(&bind, &info.0, &info.1));
+        std::thread::spawn(move || serve_socks5(&bind, &info.0, &info.1, info.2));
     }
     if !o.http_bind.is_empty() {
         let info = Arc::clone(&session_info);
         let bind = o.http_bind.clone();
-        std::thread::spawn(move || serve_http_proxy(&bind, &info.0, &info.1));
+        std::thread::spawn(move || serve_http_proxy(&bind, &info.0, &info.1, info.2));
     }
     if o.tun_mode {
         let (ip, _ip_conn) = zc::request_ip(&session)?;
@@ -713,7 +717,7 @@ fn dns_loop(
 
 // ----------------------------------------------------------- proxies ----
 
-fn serve_socks5(bind: &str, server: &str, twfid: &str) {
+fn serve_socks5(bind: &str, server: &str, twfid: &str, direct: bool) {
     let listener = match TcpListener::bind(bind) {
         Ok(l) => l,
         Err(e) => {
@@ -727,14 +731,14 @@ fn serve_socks5(bind: &str, server: &str, twfid: &str) {
         let server = server.to_string();
         let twfid = twfid.to_string();
         std::thread::spawn(move || {
-            if let Err(e) = socks_handle(client, &server, &twfid) {
+            if let Err(e) = socks_handle(client, &server, &twfid, direct) {
                 log(&format!("SOCKS5: {e}"));
             }
         });
     }
 }
 
-fn socks_handle(client: TcpStream, server: &str, twfid: &str) -> Result<(), String> {
+fn socks_handle(client: TcpStream, server: &str, twfid: &str, direct: bool) -> Result<(), String> {
     use std::io::{Read, Write};
     let mut read = client.try_clone().map_err(|e| e.to_string())?;
     let mut head = [0u8; 2];
@@ -778,6 +782,20 @@ fn socks_handle(client: TcpStream, server: &str, twfid: &str) -> Result<(), Stri
     };
 
     let dst = resolve_ipv4(&host, port)?;
+    if direct {
+        let upstream = match TcpStream::connect((dst.as_str(), port)) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = (&client).write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]);
+                return Err(format!("connect {dst}:{port}: {e}"));
+            }
+        };
+        upstream.set_nodelay(true).ok();
+        (&client)
+            .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+            .map_err(|e| e.to_string())?;
+        return relay_tcp(client, read, upstream);
+    }
     let mut tunnel = match zc::dial_tcp(server, &dst, port, twfid) {
         Ok(t) => t,
         Err(e) => {
@@ -792,7 +810,7 @@ fn socks_handle(client: TcpStream, server: &str, twfid: &str) -> Result<(), Stri
     relay(client, read, tunnel)
 }
 
-fn serve_http_proxy(bind: &str, server: &str, twfid: &str) {
+fn serve_http_proxy(bind: &str, server: &str, twfid: &str, direct: bool) {
     let listener = match TcpListener::bind(bind) {
         Ok(l) => l,
         Err(e) => {
@@ -806,14 +824,14 @@ fn serve_http_proxy(bind: &str, server: &str, twfid: &str) {
         let server = server.to_string();
         let twfid = twfid.to_string();
         std::thread::spawn(move || {
-            if let Err(e) = http_handle(client, &server, &twfid) {
+            if let Err(e) = http_handle(client, &server, &twfid, direct) {
                 log(&format!("HTTP proxy: {e}"));
             }
         });
     }
 }
 
-fn http_handle(client: TcpStream, server: &str, twfid: &str) -> Result<(), String> {
+fn http_handle(client: TcpStream, server: &str, twfid: &str, direct: bool) -> Result<(), String> {
     use std::io::{Read, Write};
     let mut read = client.try_clone().map_err(|e| e.to_string())?;
     let mut header = Vec::new();
@@ -843,12 +861,65 @@ fn http_handle(client: TcpStream, server: &str, twfid: &str) -> Result<(), Strin
         None => (target.to_string(), 443),
     };
     let dst = resolve_ipv4(&host, port)?;
+    if direct {
+        let upstream = TcpStream::connect((dst.as_str(), port))
+            .map_err(|e| format!("connect {dst}:{port}: {e}"))?;
+        upstream.set_nodelay(true).ok();
+        (&client)
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .map_err(|e| e.to_string())?;
+        return relay_tcp(client, read, upstream);
+    }
     let mut tunnel = zc::dial_tcp(server, &dst, port, twfid)?;
     tunnel.set_timeouts(None, None);
     (&client)
         .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         .map_err(|e| e.to_string())?;
     relay(client, read, tunnel)
+}
+
+/// Copies bytes both ways between a client socket and a plain upstream socket
+/// (the TUN-mode path: the OS routes upstream through utun).
+fn relay_tcp(
+    client: TcpStream,
+    mut client_read: TcpStream,
+    upstream: TcpStream,
+) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let mut upstream_read = upstream.try_clone().map_err(|e| e.to_string())?;
+    let mut upstream_write = upstream;
+    let mut client_for_reader = client.try_clone().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16384];
+        loop {
+            match upstream_read.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if client_for_reader.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = client_for_reader.shutdown(std::net::Shutdown::Write);
+    });
+
+    let mut buf = [0u8; 16384];
+    loop {
+        match client_read.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if upstream_write.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = upstream_write.shutdown(std::net::Shutdown::Write);
+    let _ = client.shutdown(std::net::Shutdown::Both);
+    Ok(())
 }
 
 /// Copies bytes both ways between a client socket and the TCP tunnel.

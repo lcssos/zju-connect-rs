@@ -298,6 +298,9 @@ impl FakeTls {
     pub fn connect_with_tunnel_type(addr: &str, tunnel_type: &[u8; 4]) -> Result<Self, String> {
         let mut rng = rand::thread_rng();
         let mut stream = TcpStream::connect(addr).map_err(|e| format!("dial {addr}: {e}"))?;
+        // Go's net.Dial enables TCP_NODELAY; std's TcpStream does not. The
+        // fake-TLS handshake is several small writes, so Nagle would add RTTs.
+        stream.set_nodelay(true).ok();
         stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
         stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
 
