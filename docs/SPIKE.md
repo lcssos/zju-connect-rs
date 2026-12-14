@@ -69,7 +69,7 @@ TUNNEL SETUP OK
 | SendConn | `05 00 00 00` | token(48) + 8×`00` + ipReverse(4) | reply[0]=`0x02` |
 | RecvConn | `06 00 00 00` | token(48) + 8×`00` + ipReverse(4) | reply[0]=`0x01` |
 
-- `ipReverse` 是 IP 四字节倒序（本机实测 `01 02 03 04` → `04 03 02 01`）。
+- `ipReverse` 是 IP 四字节倒序（例：`01 02 03 04` → `04 03 02 01`）。
 - **requestIP 的连接必须一直保持打开**，关闭后 send/recv 握手会失败（上游注释亦如此）。
 - 服务器在 `0x05/0x06/0x07/0x09` 返回 RECONNECTLATER，`0x08` 返回 SHUTDOWN，移植时保留这三类错误语义。
 
@@ -200,7 +200,7 @@ SOCKS HTTP 404 in 0.36s
 HTTP  HTTP 404 in 0.36s   (CONNECT)
 ```
 
-断开后：`/etc/resolv.conf` 还原到 原系统 DNS，VPN utun 消失，
+断开后：`/etc/resolv.conf` 还原到原系统 DNS，VPN utun 消失，
 无残留进程，状态 disconnected。
 
 集成过程中修掉的问题：
