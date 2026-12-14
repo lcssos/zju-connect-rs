@@ -17,6 +17,9 @@ use x509_parser::prelude::*;
 
 type HmacSha1 = Hmac<Sha1>;
 
+#[cfg(feature = "async-tls")]
+pub mod async_tls;
+
 pub struct Session {
     pub server: String,
     pub host: String,

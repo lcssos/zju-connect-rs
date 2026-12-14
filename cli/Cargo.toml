@@ -9,6 +9,6 @@ name = "zju-connect"
 path = "src/main.rs"
 
 [dependencies]
-zju-connect-core = { path = "../core" }
+zju-connect-core = { path = "../core", features = ["async-tls"] }
 libc = "0.2"
-tokio = { version = "1", features = ["rt", "net", "io-util", "time"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "sync"] }

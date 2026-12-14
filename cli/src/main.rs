@@ -5,9 +5,9 @@
 //! SOCKS5/HTTP proxy listeners. aTrust is not supported by this build.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use zju_connect_core as zc;
@@ -439,38 +439,40 @@ fn run(o: &Opts) -> Result<(), String> {
         log("Warning: multi line auto select is not implemented; using the configured server");
     }
 
+    // One single-threaded tokio runtime drives the proxy listeners and the
+    // local/hijacked DNS handling, so connections and queries cost no OS
+    // threads. The runtime thread parks in block_on while tasks run on it.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio runtime: {e}"))?;
+    let rt_handle = rt.handle().clone();
+    std::thread::Builder::new()
+        .name("tokio".into())
+        .spawn(move || rt.block_on(std::future::pending::<()>()))
+        .map_err(|e| format!("tokio runtime thread: {e}"))?;
+
     // SOCKS5 and HTTP proxies work through the TCP tunnel, with or without TUN.
     // In TUN mode the OS routes destination traffic into utun, so the proxies
     // can dial directly (one RTT) instead of opening a TCPP tunnel per
     // connection (TLS handshake + C01/C02/C03).
-    let direct = o.tun_mode;
-    if direct {
-        // TUN mode: dial through the OS (routed into utun) and relay with
-        // async tasks, so connections cost no OS threads.
-        let socks = if o.socks_bind.is_empty() {
-            None
-        } else {
-            Some(o.socks_bind.clone())
-        };
-        let http = if o.http_bind.is_empty() {
-            None
-        } else {
-            Some(o.http_bind.clone())
-        };
-        std::thread::spawn(move || serve_proxies_async(socks, http));
+    let proxy_mode = if o.tun_mode {
+        ProxyMode::Direct
     } else {
-        // No TUN: every connection needs its own TCPP tunnel.
-        let session_info = Arc::new((session.server.clone(), session.twfid.clone()));
-        if !o.socks_bind.is_empty() {
-            let info = Arc::clone(&session_info);
-            let bind = o.socks_bind.clone();
-            std::thread::spawn(move || serve_socks5(&bind, &info.0, &info.1, false));
+        ProxyMode::Tcpp {
+            server: session.server.clone(),
+            twfid: session.twfid.clone(),
         }
-        if !o.http_bind.is_empty() {
-            let info = Arc::clone(&session_info);
-            let bind = o.http_bind.clone();
-            std::thread::spawn(move || serve_http_proxy(&bind, &info.0, &info.1, false));
-        }
+    };
+    if !o.socks_bind.is_empty() {
+        let bind = o.socks_bind.clone();
+        let mode = proxy_mode.clone();
+        rt_handle.spawn(socks_listener_async(bind, mode));
+    }
+    if !o.http_bind.is_empty() {
+        let bind = o.http_bind.clone();
+        let mode = proxy_mode.clone();
+        rt_handle.spawn(http_listener_async(bind, mode));
     }
     if o.tun_mode {
         let (ip, _ip_conn) = zc::request_ip(&session)?;
@@ -507,7 +509,7 @@ fn run(o: &Opts) -> Result<(), String> {
         let (send_writer, _send_reader) = send_conn.split()?;
         let (_recv_writer, mut recv_reader) = recv_conn.split()?;
         let send_writer = Arc::new(Mutex::new(send_writer));
-        let pending: Arc<Mutex<HashMap<u16, mpsc::Sender<Vec<u8>>>>> =
+        let pending: Arc<Mutex<HashMap<u16, tokio::sync::mpsc::Sender<Vec<u8>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
         {
@@ -525,7 +527,7 @@ fn run(o: &Opts) -> Result<(), String> {
                                 if udp.sport == 53 {
                                     let tx = pending.lock().unwrap().get(&udp.dport).cloned();
                                     if let Some(tx) = tx {
-                                        let _ = tx.send(udp.payload.to_vec());
+                                        let _ = tx.try_send(udp.payload.to_vec());
                                         continue;
                                     }
                                 }
@@ -552,6 +554,7 @@ fn run(o: &Opts) -> Result<(), String> {
         {
             let send_writer = Arc::clone(&send_writer);
             let pending = Arc::clone(&pending);
+            let rt_handle = rt_handle.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 1604];
                 let mut seen = 0;
@@ -572,8 +575,8 @@ fn run(o: &Opts) -> Result<(), String> {
                                         let src_port = udp.sport;
                                         let send_writer = Arc::clone(&send_writer);
                                         let pending = Arc::clone(&pending);
-                                        std::thread::spawn(move || {
-                                            let (tx, rx) = mpsc::channel();
+                                        rt_handle.spawn(async move {
+                                            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
                                             let sport = register_query(&pending, tx);
                                             let packet = zc::ipv4_udp_packet(
                                                 ip,
@@ -582,14 +585,18 @@ fn run(o: &Opts) -> Result<(), String> {
                                                 53,
                                                 &query,
                                             );
-                                            if send_writer
-                                                .lock()
-                                                .unwrap()
-                                                .write_app(&packet)
-                                                .is_ok()
-                                            {
-                                                match rx.recv_timeout(Duration::from_secs(5)) {
-                                                    Ok(resp) => {
+                                            let sent = {
+                                                let mut w = send_writer.lock().unwrap();
+                                                w.write_app(&packet).is_ok()
+                                            };
+                                            if sent {
+                                                match tokio::time::timeout(
+                                                    Duration::from_secs(5),
+                                                    rx.recv(),
+                                                )
+                                                .await
+                                                {
+                                                    Ok(Some(resp)) => {
                                                         let reply = zc::ipv4_udp_packet(
                                                             ip, src_ip, 53, src_port, &resp,
                                                         );
@@ -598,6 +605,7 @@ fn run(o: &Opts) -> Result<(), String> {
                                                             &reply,
                                                         );
                                                     }
+                                                    Ok(None) => {}
                                                     Err(_) => {
                                                         log("DNS hijack: upstream timeout")
                                                     }
@@ -643,7 +651,7 @@ fn run(o: &Opts) -> Result<(), String> {
         if let Some(dns_ip) = dns_ip {
             let send_writer = Arc::clone(&send_writer);
             let pending = Arc::clone(&pending);
-            std::thread::spawn(move || dns_loop(ip, dns_ip, pending, send_writer));
+            rt_handle.spawn(dns_loop_async(ip, dns_ip, pending, send_writer));
         }
 
         // Keep `_ip_conn`, the utun device and the tunnel halves alive for the
@@ -680,8 +688,8 @@ static NEXT_QUERY_PORT: AtomicU16 = AtomicU16::new(30000);
 
 /// Reserves a free ephemeral port and registers the waiting channel under it.
 fn register_query(
-    pending: &Arc<Mutex<HashMap<u16, mpsc::Sender<Vec<u8>>>>>,
-    tx: mpsc::Sender<Vec<u8>>,
+    pending: &Arc<Mutex<HashMap<u16, tokio::sync::mpsc::Sender<Vec<u8>>>>>,
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
 ) -> u16 {
     let mut map = pending.lock().unwrap();
     loop {
@@ -694,10 +702,10 @@ fn register_query(
     }
 }
 
-fn dns_loop(
+async fn dns_loop_async(
     client_ip: [u8; 4],
     dns_ip: Ipv4Addr,
-    pending: Arc<Mutex<HashMap<u16, mpsc::Sender<Vec<u8>>>>>,
+    pending: Arc<Mutex<HashMap<u16, tokio::sync::mpsc::Sender<Vec<u8>>>>>,
     send_writer: Arc<Mutex<zc::FakeTlsWriter>>,
 ) {
     let bind_ip = format!(
@@ -711,325 +719,64 @@ fn dns_loop(
             return;
         }
     };
+    if let Err(e) = socket.set_nonblocking(true) {
+        log(&format!("DNS set_nonblocking {bind_ip}:53: {e}"));
+        return;
+    }
+    let socket = match tokio::net::UdpSocket::from_std(socket) {
+        Ok(s) => s,
+        Err(e) => {
+            log(&format!("DNS register {bind_ip}:53: {e}"));
+            return;
+        }
+    };
     log(&format!("Starting DNS server at {bind_ip}:53"));
+    let socket = Arc::new(socket);
 
     let mut buf = [0u8; 1500];
     loop {
-        let (n, client) = match socket.recv_from(&mut buf) {
+        let (n, client) = match socket.recv_from(&mut buf).await {
             Ok(v) => v,
             Err(_) => continue,
         };
-        let (tx, rx) = mpsc::channel();
-        let sport = register_query(&pending, tx);
-        let packet = zc::ipv4_udp_packet(client_ip, dns_ip.octets(), sport, 53, &buf[..n]);
-        let sent = send_writer.lock().unwrap().write_app(&packet).is_ok();
-        if sent {
-            if let Ok(reply) = rx.recv_timeout(Duration::from_secs(5)) {
-                let _ = socket.send_to(&reply, client);
+        let query = buf[..n].to_vec();
+        let pending = Arc::clone(&pending);
+        let send_writer = Arc::clone(&send_writer);
+        let socket = Arc::clone(&socket);
+        tokio::spawn(async move {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let sport = register_query(&pending, tx);
+            let packet = zc::ipv4_udp_packet(client_ip, dns_ip.octets(), sport, 53, &query);
+            let sent = {
+                let mut w = send_writer.lock().unwrap();
+                w.write_app(&packet).is_ok()
+            };
+            if sent {
+                match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+                    Ok(Some(reply)) => {
+                        let _ = socket.send_to(&reply, client).await;
+                    }
+                    Ok(None) => {}
+                    Err(_) => log("DNS: upstream timeout"),
+                }
             }
-        }
-        pending.lock().unwrap().remove(&sport);
+            pending.lock().unwrap().remove(&sport);
+        });
     }
 }
 
 // ----------------------------------------------------------- proxies ----
 
-fn serve_socks5(bind: &str, server: &str, twfid: &str, direct: bool) {
-    let listener = match TcpListener::bind(bind) {
-        Ok(l) => l,
-        Err(e) => {
-            log(&format!("SOCKS5 listen {bind}: {e}"));
-            return;
-        }
-    };
-    log(&format!("SOCKS5 server listening on {bind}"));
-    for incoming in listener.incoming() {
-        let Ok(client) = incoming else { continue };
-        let server = server.to_string();
-        let twfid = twfid.to_string();
-        std::thread::spawn(move || {
-            if let Err(e) = socks_handle(client, &server, &twfid, direct) {
-                log(&format!("SOCKS5: {e}"));
-            }
-        });
-    }
+/// How a proxy connection reaches its destination.
+#[derive(Clone)]
+enum ProxyMode {
+    /// TUN mode: the OS routes traffic into utun; dial the destination directly.
+    Direct,
+    /// No TUN: open a per-connection TCPP tunnel through the server.
+    Tcpp { server: String, twfid: String },
 }
 
-fn socks_handle(client: TcpStream, server: &str, twfid: &str, direct: bool) -> Result<(), String> {
-    use std::io::{Read, Write};
-    // Go's net package enables TCP_NODELAY on every TCPConn; std does not.
-    client.set_nodelay(true).ok();
-    let mut read = client.try_clone().map_err(|e| e.to_string())?;
-    let mut head = [0u8; 2];
-    read.read_exact(&mut head).map_err(|e| e.to_string())?;
-    if head[0] != 5 {
-        return Err("not SOCKS5".into());
-    }
-    let mut methods = vec![0u8; head[1] as usize];
-    read.read_exact(&mut methods).map_err(|e| e.to_string())?;
-    (&client).write_all(&[5, 0]).map_err(|e| e.to_string())?;
-
-    let mut req = [0u8; 4];
-    read.read_exact(&mut req).map_err(|e| e.to_string())?;
-    if req[1] != 1 {
-        return Err(format!("command {} not supported", req[1]));
-    }
-    let (host, port) = match req[3] {
-        1 => {
-            let mut ip = [0u8; 4];
-            read.read_exact(&mut ip).map_err(|e| e.to_string())?;
-            let mut p = [0u8; 2];
-            read.read_exact(&mut p).map_err(|e| e.to_string())?;
-            (
-                format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]),
-                u16::from_be_bytes(p),
-            )
-        }
-        3 => {
-            let mut len = [0u8; 1];
-            read.read_exact(&mut len).map_err(|e| e.to_string())?;
-            let mut name = vec![0u8; len[0] as usize];
-            read.read_exact(&mut name).map_err(|e| e.to_string())?;
-            let mut p = [0u8; 2];
-            read.read_exact(&mut p).map_err(|e| e.to_string())?;
-            (
-                String::from_utf8(name).map_err(|_| "domain not UTF-8")?,
-                u16::from_be_bytes(p),
-            )
-        }
-        other => return Err(format!("address type {other}")),
-    };
-
-    let dst = resolve_ipv4(&host, port)?;
-    if direct {
-        let upstream = match TcpStream::connect((dst.as_str(), port)) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = (&client).write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]);
-                return Err(format!("connect {dst}:{port}: {e}"));
-            }
-        };
-        upstream.set_nodelay(true).ok();
-        (&client)
-            .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
-            .map_err(|e| e.to_string())?;
-        return relay_tcp(client, read, upstream);
-    }
-    let mut tunnel = match zc::dial_tcp(server, &dst, port, twfid) {
-        Ok(t) => t,
-        Err(e) => {
-            let _ = (&client).write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]);
-            return Err(e);
-        }
-    };
-    tunnel.set_timeouts(None, None);
-    (&client)
-        .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
-        .map_err(|e| e.to_string())?;
-    relay(client, read, tunnel)
-}
-
-fn serve_http_proxy(bind: &str, server: &str, twfid: &str, direct: bool) {
-    let listener = match TcpListener::bind(bind) {
-        Ok(l) => l,
-        Err(e) => {
-            log(&format!("HTTP listen {bind}: {e}"));
-            return;
-        }
-    };
-    log(&format!("HTTP server listening on {bind}"));
-    for incoming in listener.incoming() {
-        let Ok(client) = incoming else { continue };
-        let server = server.to_string();
-        let twfid = twfid.to_string();
-        std::thread::spawn(move || {
-            if let Err(e) = http_handle(client, &server, &twfid, direct) {
-                log(&format!("HTTP proxy: {e}"));
-            }
-        });
-    }
-}
-
-fn http_handle(client: TcpStream, server: &str, twfid: &str, direct: bool) -> Result<(), String> {
-    use std::io::{Read, Write};
-    client.set_nodelay(true).ok();
-    let mut read = client.try_clone().map_err(|e| e.to_string())?;
-    let mut header = Vec::new();
-    let mut b = [0u8; 1];
-    while !header.ends_with(b"\r\n\r\n") {
-        if header.len() > 8192 {
-            return Err("request header too large".into());
-        }
-        if read.read(&mut b).map_err(|e| e.to_string())? == 0 {
-            return Err("client closed".into());
-        }
-        header.push(b[0]);
-    }
-    let text = String::from_utf8_lossy(&header).to_string();
-    let first = text.lines().next().unwrap_or("");
-    let mut parts = first.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("");
-    if !method.eq_ignore_ascii_case("CONNECT") {
-        let _ = (&client).write_all(
-            b"HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\n\r\n",
-        );
-        return Err(format!("method {method} not implemented (CONNECT only)"));
-    }
-    let (host, port) = match target.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.parse::<u16>().unwrap_or(443)),
-        None => (target.to_string(), 443),
-    };
-    let dst = resolve_ipv4(&host, port)?;
-    if direct {
-        let upstream = TcpStream::connect((dst.as_str(), port))
-            .map_err(|e| format!("connect {dst}:{port}: {e}"))?;
-        upstream.set_nodelay(true).ok();
-        (&client)
-            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            .map_err(|e| e.to_string())?;
-        return relay_tcp(client, read, upstream);
-    }
-    let mut tunnel = zc::dial_tcp(server, &dst, port, twfid)?;
-    tunnel.set_timeouts(None, None);
-    (&client)
-        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        .map_err(|e| e.to_string())?;
-    relay(client, read, tunnel)
-}
-
-/// Copies bytes both ways between a client socket and a plain upstream socket
-/// (the TUN-mode path: the OS routes upstream through utun).
-fn relay_tcp(
-    client: TcpStream,
-    mut client_read: TcpStream,
-    upstream: TcpStream,
-) -> Result<(), String> {
-    use std::io::{Read, Write};
-    let mut upstream_read = upstream.try_clone().map_err(|e| e.to_string())?;
-    let mut upstream_write = upstream;
-    let mut client_for_reader = client.try_clone().map_err(|e| e.to_string())?;
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16384];
-        loop {
-            match upstream_read.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if client_for_reader.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = client_for_reader.shutdown(std::net::Shutdown::Write);
-    });
-
-    let mut buf = [0u8; 16384];
-    loop {
-        match client_read.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if upstream_write.write_all(&buf[..n]).is_err() {
-                    break;
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    let _ = upstream_write.shutdown(std::net::Shutdown::Write);
-    let _ = client.shutdown(std::net::Shutdown::Both);
-    Ok(())
-}
-
-/// Copies bytes both ways between a client socket and the TCP tunnel.
-fn relay(
-    client: TcpStream,
-    mut client_read: TcpStream,
-    tunnel: zc::FakeTls,
-) -> Result<(), String> {
-    use std::io::{Read, Write};
-    let (mut writer, mut reader) = tunnel.split()?;
-    let mut client_for_reader = client.try_clone().map_err(|e| e.to_string())?;
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 16384];
-        loop {
-            match reader.read_app(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if client_for_reader.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        let _ = client_for_reader.shutdown(std::net::Shutdown::Write);
-    });
-
-    let mut buf = [0u8; 16384];
-    loop {
-        match client_read.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if writer.write_app(&buf[..n]).is_err() {
-                    break;
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    writer.shutdown();
-    let _ = client.shutdown(std::net::Shutdown::Both);
-    Ok(())
-}
-
-fn resolve_ipv4(host: &str, port: u16) -> Result<String, String> {
-    if host.parse::<Ipv4Addr>().is_ok() {
-        return Ok(host.to_string());
-    }
-    let addrs = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {host}: {e}"))?;
-    addrs
-        .filter_map(|a| match a.ip() {
-            std::net::IpAddr::V4(v4) => Some(v4.to_string()),
-            _ => None,
-        })
-        .next()
-        .ok_or_else(|| format!("{host}: no IPv4 address"))
-}
-
-// ------------------------------------------------- async proxies (TUN) ----
-
-/// TUN mode: listeners and relays run as tokio tasks on one thread, so a
-/// connection costs no OS thread (the Go goroutine+netpoller model).
-fn serve_proxies_async(socks: Option<String>, http: Option<String>) {
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            log(&format!("tokio runtime: {e}"));
-            return;
-        }
-    };
-    rt.block_on(async move {
-        let mut handles = Vec::new();
-        if let Some(bind) = socks {
-            handles.push(tokio::spawn(async move { socks_listener_async(bind).await }));
-        }
-        if let Some(bind) = http {
-            handles.push(tokio::spawn(async move { http_listener_async(bind).await }));
-        }
-        for h in handles {
-            let _ = h.await;
-        }
-    });
-}
-
-async fn socks_listener_async(bind: String) {
+async fn socks_listener_async(bind: String, mode: ProxyMode) {
     let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(l) => l,
         Err(e) => {
@@ -1041,8 +788,9 @@ async fn socks_listener_async(bind: String) {
     loop {
         match listener.accept().await {
             Ok((client, _)) => {
+                let mode = mode.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = socks_async(client).await {
+                    if let Err(e) = socks_async(client, mode).await {
                         log(&format!("SOCKS5: {e}"));
                     }
                 });
@@ -1052,7 +800,7 @@ async fn socks_listener_async(bind: String) {
     }
 }
 
-async fn socks_async(mut client: tokio::net::TcpStream) -> Result<(), String> {
+async fn socks_async(mut client: tokio::net::TcpStream, mode: ProxyMode) -> Result<(), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     client.set_nodelay(true).ok();
     let mut head = [0u8; 2];
@@ -1109,25 +857,45 @@ async fn socks_async(mut client: tokio::net::TcpStream) -> Result<(), String> {
     };
 
     let dst = resolve_ipv4_async(&host, port).await?;
-    let mut upstream = match tokio::net::TcpStream::connect((dst, port)).await {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = client.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
-            return Err(format!("connect {dst}:{port}: {e}"));
+    match mode {
+        ProxyMode::Direct => {
+            let mut upstream = match tokio::net::TcpStream::connect((dst, port)).await {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = client.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                    return Err(format!("connect {dst}:{port}: {e}"));
+                }
+            };
+            upstream.set_nodelay(true).ok();
+            client
+                .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::io::copy_bidirectional(&mut client, &mut upstream)
+                .await
+                .map_err(|e| e.to_string())?;
         }
-    };
-    upstream.set_nodelay(true).ok();
-    client
-        .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
-        .await
-        .map_err(|e| e.to_string())?;
-    tokio::io::copy_bidirectional(&mut client, &mut upstream)
-        .await
-        .map_err(|e| e.to_string())?;
+        ProxyMode::Tcpp { server, twfid } => {
+            let tunnel = match zc::async_tls::dial_tcp_async(&server, &dst.to_string(), port, &twfid)
+                .await
+            {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = client.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                    return Err(e);
+                }
+            };
+            client
+                .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                .await
+                .map_err(|e| e.to_string())?;
+            relay_async(client, tunnel).await?;
+        }
+    }
     Ok(())
 }
 
-async fn http_listener_async(bind: String) {
+async fn http_listener_async(bind: String, mode: ProxyMode) {
     let listener = match tokio::net::TcpListener::bind(&bind).await {
         Ok(l) => l,
         Err(e) => {
@@ -1139,8 +907,9 @@ async fn http_listener_async(bind: String) {
     loop {
         match listener.accept().await {
             Ok((client, _)) => {
+                let mode = mode.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = http_async(client).await {
+                    if let Err(e) = http_async(client, mode).await {
                         log(&format!("HTTP proxy: {e}"));
                     }
                 });
@@ -1150,7 +919,7 @@ async fn http_listener_async(bind: String) {
     }
 }
 
-async fn http_async(mut client: tokio::net::TcpStream) -> Result<(), String> {
+async fn http_async(mut client: tokio::net::TcpStream, mode: ProxyMode) -> Result<(), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     client.set_nodelay(true).ok();
     let mut header = Vec::new();
@@ -1187,17 +956,74 @@ async fn http_async(mut client: tokio::net::TcpStream) -> Result<(), String> {
         None => (target.to_string(), 443),
     };
     let dst = resolve_ipv4_async(&host, port).await?;
-    let mut upstream = tokio::net::TcpStream::connect((dst, port))
-        .await
-        .map_err(|e| format!("connect {dst}:{port}: {e}"))?;
-    upstream.set_nodelay(true).ok();
-    client
-        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-        .await
-        .map_err(|e| e.to_string())?;
-    tokio::io::copy_bidirectional(&mut client, &mut upstream)
-        .await
-        .map_err(|e| e.to_string())?;
+    match mode {
+        ProxyMode::Direct => {
+            let mut upstream = tokio::net::TcpStream::connect((dst, port))
+                .await
+                .map_err(|e| format!("connect {dst}:{port}: {e}"))?;
+            upstream.set_nodelay(true).ok();
+            client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::io::copy_bidirectional(&mut client, &mut upstream)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        ProxyMode::Tcpp { server, twfid } => {
+            let tunnel = zc::async_tls::dial_tcp_async(&server, &dst.to_string(), port, &twfid)
+                .await?;
+            client
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .map_err(|e| e.to_string())?;
+            relay_async(client, tunnel).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies bytes both ways between a client socket and an async TCPP tunnel.
+async fn relay_async(
+    client: tokio::net::TcpStream,
+    tunnel: zc::async_tls::FakeTlsAsync,
+) -> Result<(), String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut cr, mut cw) = client.into_split();
+    let (mut tw, mut tr) = tunnel.split();
+    let mut up = tokio::spawn(async move {
+        let mut buf = vec![0u8; 16384];
+        loop {
+            match tr.read_app(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if cw.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = cw.shutdown().await;
+    });
+    let mut buf = vec![0u8; 16384];
+    loop {
+        match cr.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if tw.write_app(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    tw.shutdown().await;
+    // Half-close: give the tunnel reader a short grace period to flush any
+    // remaining server data, then stop it.
+    if tokio::time::timeout(Duration::from_secs(5), &mut up).await.is_err() {
+        up.abort();
+    }
     Ok(())
 }
 

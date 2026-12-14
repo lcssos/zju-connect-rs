@@ -72,3 +72,28 @@
 结论：**延迟没有改善**（瓶颈是 RTT，不是线程调度），但并发时线程数不再随连接增长，
 连接频繁的场景下内存和调度开销更小。保留 tokio 版，代价是二进制约 +380 KB。
 - 延迟测试用 404 页面，只反映握手/建连成本；吞吐需要更大的内网载荷才能比较。
+
+## tokio 全量覆盖（2026-12-14）
+
+在上一节基础上，把其余仍在用阻塞 I/O / OS 线程的部分也搬到同一个
+current_thread tokio runtime：
+
+- **DNS**：`dns_loop_async` 用 tokio `UdpSocket`，每个查询一个 task + 5s 超时，
+  不再串行等待；TUN 劫持路径从每包 `thread::spawn` 改为 runtime task；
+  回包通道改为 `tokio::sync::mpsc`。
+- **非 TUN TCPP 代理**：新增 `core/src/async_tls.rs`（`FakeTlsAsync` /
+  `dial_tcp_async`），SOCKS5/HTTP 的 listener、握手、双向拷贝全部 async，
+  删除阻塞版代理与 `relay_tcp`。
+
+实测（同机、同账号、真实服务器）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 非 TUN 20 并发 SOCKS5 时线程数 | **2**（改前 ~46），20/20 成功 |
+| 非 TUN HTTP proxy CONNECT | 正常（302） |
+| 非 TUN 20 次串行 SOCKS5（TCPP，192.0.2.10:80） | 20/20，~0.27 s/次（3 RTT 协议成本） |
+| TUN 本地 DNS | 解析正常；10 并发 DNS 10/10 |
+| TUN 20 次串行 SOCKS5 直连 | 20/20，~85 ms |
+| TUN 20 并发 SOCKS5 + 10 并发 DNS | **线程 = 4**（改前 6），RSS ~11.5 MB |
+| `cargo test` / `cargo build --release` | 通过 |
+
